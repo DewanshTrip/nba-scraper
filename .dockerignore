@@ -1,0 +1,6 @@
+terraform/
+**/__pycache__/
+*.pyc
+.git/
+*.xlsx
+README.md

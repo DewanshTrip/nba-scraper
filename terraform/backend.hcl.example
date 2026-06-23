@@ -1,0 +1,11 @@
+# Copy this to backend.hcl and fill in your real bucket name, then run:
+#
+#     terraform init -backend-config=backend.hcl
+#
+# The bucket name and lock table come straight from the bootstrap outputs
+# (terraform output, run inside the bootstrap/ folder). Replace 123456789012
+# with your AWS account ID.
+
+bucket         = "nba-scraper-tfstate-123456789012"
+region         = "us-east-1"
+dynamodb_table = "nba-scraper-tflock"

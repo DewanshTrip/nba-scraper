@@ -1,0 +1,60 @@
+# Builds the scraper image and pushes it to ECR whenever something lands on
+# main that affects the app. Authentication to AWS is via OIDC (see
+# github_oidc.tf) -- there are no access keys stored in the repo.
+#
+# Before this works you need two repo-level settings (Settings -> Secrets and
+# variables -> Actions -> Variables):
+#   AWS_DEPLOY_ROLE_ARN  the github_deploy_role_arn output from terraform
+#   AWS_REGION           e.g. us-east-1
+# They're plain Variables, not Secrets -- neither value is sensitive, and a
+# role ARN is useless to anyone who can't already prove they're this repo.
+
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "Dockerfile"
+      - ".github/workflows/deploy.yml"
+
+# OIDC needs id-token: write to mint the token GitHub sends to AWS. contents:
+# read is just to check out the code. Nothing else is granted.
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      # Exchanges GitHub's OIDC token for temporary AWS credentials by
+      # assuming the deploy role. These creds live only for this job.
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Log in to ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # Tag with both the commit SHA and latest. The SHA tag gives every build
+      # a unique, traceable name so you can always point a task definition at
+      # an exact commit; latest is the convenient moving pointer the ECS task
+      # uses by default.
+      - name: Build and push
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          REPOSITORY: nba-scraper
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker build -t "$REGISTRY/$REPOSITORY:$IMAGE_TAG" \
+                       -t "$REGISTRY/$REPOSITORY:latest" .
+          docker push "$REGISTRY/$REPOSITORY:$IMAGE_TAG"
+          docker push "$REGISTRY/$REPOSITORY:latest"

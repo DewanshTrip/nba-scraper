@@ -1,0 +1,42 @@
+# Runs on every pull request that touches Terraform. It only checks that the
+# config is well-formed and consistent -- it never talks to AWS or changes
+# anything. The point is to catch formatting drift and broken references in
+# review, before they ever reach main.
+
+name: Terraform Check
+
+on:
+  pull_request:
+    paths:
+      - "terraform/**"
+      - ".github/workflows/terraform-check.yml"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.5"
+
+      # fmt -check fails the build if anyone committed unformatted HCL, so the
+      # codebase stays consistent without people having to remember to run it.
+      - name: Check formatting
+        run: terraform fmt -check -recursive
+        working-directory: terraform
+
+      # -backend=false initializes just enough to validate (downloads the AWS
+      # provider) without configuring the S3 backend. A PR has no business
+      # connecting to the real state bucket, and this way the check needs no
+      # AWS credentials at all.
+      - name: Init (no backend)
+        run: terraform init -backend=false
+        working-directory: terraform
+
+      - name: Validate
+        run: terraform validate
+        working-directory: terraform

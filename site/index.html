@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NBA Stats Pipeline — Dewansh Tripathi</title>
+<meta name="description" content="A dockerized NBA stats scraper running on AWS Fargate, writing to Postgres, shipped with OIDC-based CI/CD.">
+<script src="plotly.min.js"></script>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --panel: #121620;
+    --panel-2: #161b27;
+    --line: #232a3a;
+    --ink: #e6e9ef;
+    --muted: #8b94a7;
+    --dim: #5d6678;
+    --signal: #4ec9b0;     /* teal — live/healthy */
+    --signal-dim: #2d6f63;
+    --amber: #e2b341;      /* in-flight */
+    --mono: 'JetBrains Mono', ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, monospace;
+    --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html { scroll-behavior: smooth; }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    * { animation: none !important; transition: none !important; }
+  }
+
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--sans);
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    background-image:
+      radial-gradient(circle at 15% -10%, rgba(78,201,176,0.06), transparent 40%),
+      radial-gradient(circle at 85% 0%, rgba(226,179,65,0.04), transparent 35%);
+  }
+
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+  /* ---- top status bar ---- */
+  .statusbar {
+    border-bottom: 1px solid var(--line);
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--muted);
+    background: rgba(11,14,20,0.8);
+    backdrop-filter: blur(8px);
+    position: sticky; top: 0; z-index: 50;
+  }
+  .statusbar .wrap {
+    display: flex; align-items: center; gap: 18px;
+    height: 42px; flex-wrap: wrap;
+  }
+  .statusbar .id { color: var(--ink); font-weight: 600; letter-spacing: 0.02em; }
+  .statusbar .sep { color: var(--dim); }
+  .dot {
+    display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+    background: var(--signal); margin-right: 6px;
+    box-shadow: 0 0 0 0 rgba(78,201,176,0.5);
+    animation: pulse 2.4s infinite;
+  }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(78,201,176,0.45); }
+    70% { box-shadow: 0 0 0 7px rgba(78,201,176,0); }
+    100% { box-shadow: 0 0 0 0 rgba(78,201,176,0); }
+  }
+  .statusbar a { color: var(--muted); text-decoration: none; }
+  .statusbar a:hover { color: var(--signal); }
+  .statusbar .right { margin-left: auto; display: flex; gap: 18px; }
+
+  /* ---- hero ---- */
+  .hero { padding: 88px 0 56px; }
+  .eyebrow {
+    font-family: var(--mono); font-size: 12px; letter-spacing: 0.18em;
+    text-transform: uppercase; color: var(--signal); margin-bottom: 22px;
+  }
+  .hero h1 {
+    font-family: var(--sans); font-weight: 800;
+    font-size: clamp(34px, 6vw, 62px); line-height: 1.04;
+    letter-spacing: -0.02em; margin-bottom: 20px;
+  }
+  .hero h1 .accent { color: var(--signal); }
+  .hero .lede {
+    font-size: clamp(16px, 2.2vw, 19px); color: var(--muted);
+    max-width: 620px; margin-bottom: 32px;
+  }
+  .stack {
+    display: flex; flex-wrap: wrap; gap: 8px; font-family: var(--mono);
+    font-size: 12px;
+  }
+  .chip {
+    border: 1px solid var(--line); border-radius: 4px;
+    padding: 5px 10px; color: var(--muted); background: var(--panel);
+  }
+  .chip b { color: var(--ink); font-weight: 500; }
+
+  /* ---- pipeline signature ---- */
+  .pipeline-section { padding: 24px 0 64px; }
+  .section-label {
+    font-family: var(--mono); font-size: 12px; letter-spacing: 0.16em;
+    text-transform: uppercase; color: var(--dim); margin-bottom: 24px;
+    display: flex; align-items: center; gap: 12px;
+  }
+  .section-label::after {
+    content: ""; flex: 1; height: 1px; background: var(--line);
+  }
+
+  .pipe {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 0;
+    border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+    background: var(--panel);
+  }
+  .node {
+    padding: 22px 18px; position: relative; border-right: 1px solid var(--line);
+  }
+  .node:last-child { border-right: none; }
+  .node .k {
+    font-family: var(--mono); font-size: 11px; color: var(--signal);
+    letter-spacing: 0.08em; margin-bottom: 10px;
+  }
+  .node .t { font-weight: 600; font-size: 15px; margin-bottom: 4px; }
+  .node .d { font-size: 13px; color: var(--muted); }
+  .node .arrow {
+    position: absolute; right: -9px; top: 50%; transform: translateY(-50%);
+    width: 18px; height: 18px; z-index: 2; color: var(--signal-dim);
+  }
+  @media (max-width: 680px) {
+    .pipe { grid-template-columns: 1fr; }
+    .node { border-right: none; border-bottom: 1px solid var(--line); }
+    .node:last-child { border-bottom: none; }
+    .node .arrow {
+      right: 50%; top: auto; bottom: -9px; transform: translateX(50%) rotate(90deg);
+    }
+  }
+  /* animated packet running along the pipe */
+  .flowline {
+    height: 2px; background: var(--line); margin-top: -1px; position: relative;
+    overflow: hidden;
+  }
+  .flowline::before {
+    content: ""; position: absolute; top: 0; left: -20%;
+    width: 20%; height: 100%;
+    background: linear-gradient(90deg, transparent, var(--signal), transparent);
+    animation: flow 3.2s linear infinite;
+  }
+  @keyframes flow { to { left: 120%; } }
+
+  /* ---- generic section ---- */
+  section.block { padding: 56px 0; border-top: 1px solid var(--line); }
+  h2 {
+    font-size: clamp(22px, 3.5vw, 30px); font-weight: 700;
+    letter-spacing: -0.01em; margin-bottom: 8px;
+  }
+  .sub { color: var(--muted); margin-bottom: 32px; max-width: 640px; }
+
+  /* ---- charts ---- */
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  @media (max-width: 760px) { .charts { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 18px 18px 8px;
+  }
+  .card h3 {
+    font-size: 14px; font-weight: 600; margin-bottom: 2px;
+  }
+  .card .cap {
+    font-family: var(--mono); font-size: 11px; color: var(--dim);
+    margin-bottom: 14px;
+  }
+  .chart { width: 100%; height: 300px; }
+
+  .sample-note {
+    font-family: var(--mono); font-size: 12px; color: var(--amber);
+    border: 1px solid var(--signal-dim); border-left: 3px solid var(--amber);
+    background: rgba(226,179,65,0.05); border-radius: 6px;
+    padding: 12px 16px; margin-bottom: 28px;
+  }
+
+  /* ---- decisions list ---- */
+  .decisions { display: grid; gap: 1px; background: var(--line);
+    border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .row { background: var(--panel); padding: 20px 22px;
+    display: grid; grid-template-columns: 180px 1fr; gap: 24px; }
+  @media (max-width: 640px) { .row { grid-template-columns: 1fr; gap: 6px; } }
+  .row .q { font-family: var(--mono); font-size: 13px; color: var(--signal);
+    font-weight: 500; }
+  .row .a { color: var(--muted); font-size: 15px; }
+  .row .a b { color: var(--ink); font-weight: 600; }
+
+  /* ---- footer ---- */
+  footer { border-top: 1px solid var(--line); padding: 40px 0 60px;
+    font-family: var(--mono); font-size: 13px; color: var(--dim); }
+  footer a { color: var(--muted); text-decoration: none; }
+  footer a:hover { color: var(--signal); }
+  footer .links { display: flex; gap: 22px; flex-wrap: wrap; margin-top: 8px; }
+
+  .reveal { transition: opacity 0.6s ease, transform 0.6s ease; }
+  .reveal.armed { opacity: 0; transform: translateY(14px); }
+  .reveal.in { opacity: 1; transform: none; }
+</style>
+</head>
+<body>
+
+<div class="statusbar">
+  <div class="wrap">
+    <span class="id">nba-stats-pipeline</span>
+    <span class="sep">/</span>
+    <span><span class="dot"></span>fargate · scheduled</span>
+    <span class="sep">/</span>
+    <span>postgres · rds</span>
+    <div class="right">
+      <a href="#architecture">architecture</a>
+      <a href="#data">data</a>
+      <a href="https://github.com/DewanshTrip" target="_blank" rel="noopener">github ↗</a>
+    </div>
+  </div>
+</div>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="eyebrow">Data engineering · AWS · IaC</div>
+    <h1>A self-running pipeline that scrapes a decade<br>of <span class="accent">NBA scoring data</span> and parks it in Postgres.</h1>
+    <p class="lede">Containerized Python, deployed to AWS Fargate as a scheduled task, persisting to RDS — with the whole footprint defined in Terraform and shipped through OIDC-authenticated CI/CD. No servers to babysit, no credentials sitting in a repo.</p>
+    <div class="stack">
+      <span class="chip"><b>Python</b> · pandas · requests</span>
+      <span class="chip"><b>Docker</b></span>
+      <span class="chip"><b>Postgres</b> · SQLAlchemy</span>
+      <span class="chip"><b>AWS</b> · Fargate · RDS · ECR · EventBridge</span>
+      <span class="chip"><b>Terraform</b> · remote state</span>
+      <span class="chip"><b>GitHub Actions</b> · OIDC</span>
+    </div>
+  </div>
+</header>
+
+<section class="pipeline-section" id="architecture">
+  <div class="wrap">
+    <div class="section-label">Request path</div>
+    <div class="pipe">
+      <div class="node">
+        <div class="k">01 · SOURCE</div>
+        <div class="t">stats.nba.com</div>
+        <div class="d">Undocumented JSON API. Browser-spoofed headers, jittered request delays.</div>
+        <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+      </div>
+      <div class="node">
+        <div class="k">02 · COMPUTE</div>
+        <div class="t">Fargate task</div>
+        <div class="d">Container runs on a cron, scrapes every season, exits. Pay per second.</div>
+        <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+      </div>
+      <div class="node">
+        <div class="k">03 · STORE</div>
+        <div class="t">RDS Postgres</div>
+        <div class="d">Private subnet. Each run appends a timestamped snapshot, keeping history.</div>
+        <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+      </div>
+      <div class="node">
+        <div class="k">04 · READ</div>
+        <div class="t">Analysis</div>
+        <div class="d">Query the table for season-over-season trends. Charts below.</div>
+      </div>
+    </div>
+    <div class="flowline"></div>
+  </div>
+</section>
+
+<section class="block" id="data">
+  <div class="wrap">
+    <h2>What the data shows</h2>
+    <p class="sub">Per-game scoring leaders, pulled across ten seasons. The charts trace how the league's top-end scoring has climbed alongside the rise of pace-and-space basketball.</p>
+    <div class="sample-note">
+      ⚠ Representative sample data shown for the demo. Point the charts at your own scrape by exporting the player_leaders table to data.json — see the note in the page source.
+    </div>
+    <div class="charts">
+      <div class="card">
+        <h3>Scoring leader, points per game</h3>
+        <div class="cap">regular season · 2010-11 → 2019-20</div>
+        <div id="chart-leader" class="chart"></div>
+      </div>
+      <div class="card">
+        <h3>Average PPG of the top 10 scorers</h3>
+        <div class="cap">how deep the elite scoring went</div>
+        <div id="chart-top10" class="chart"></div>
+      </div>
+      <div class="card">
+        <h3>Top-10 assists per game leader</h3>
+        <div class="cap">playmaking at the top</div>
+        <div id="chart-ast" class="chart"></div>
+      </div>
+      <div class="card">
+        <h3>Scoring spread among the top 10</h3>
+        <div class="cap">2019-20 · individual PPG</div>
+        <div id="chart-spread" class="chart"></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="block">
+  <div class="wrap">
+    <h2>Decisions worth defending</h2>
+    <p class="sub">The interesting part of a build like this isn't the code — it's the tradeoffs. A few I'd talk through in an interview.</p>
+    <div class="decisions">
+      <div class="row">
+        <div class="q">Why Fargate, not a VM?</div>
+        <div class="a">The job runs for a few minutes a week. A <b>scheduled Fargate task</b> bills per second and idles at zero — a permanently-on EC2 instance would cost more to do nothing most of the time.</div>
+      </div>
+      <div class="row">
+        <div class="q">Why no NAT gateway?</div>
+        <div class="a">A NAT runs ~$32/mo. The task sits in a <b>public subnet with a public IP</b> for egress instead, while RDS stays private and is reachable only from the task's security group. Same isolation, none of the cost.</div>
+      </div>
+      <div class="row">
+        <div class="q">Why OIDC over access keys?</div>
+        <div class="a">CI authenticates to AWS with <b>short-lived federated tokens</b>, so no long-lived secret ever lives in the repo. Two roles: push-only for main, read-only for PR plans.</div>
+      </div>
+      <div class="row">
+        <div class="q">Why append, not overwrite?</div>
+        <div class="a">Every run stamps a <b>run_inserted_at</b> column and appends. Snapshots accumulate, so you can ask how the numbers themselves changed between scrapes, not just see the latest.</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div>Built by Dewansh Tripathi · NBA Stats Pipeline</div>
+    <div class="links">
+      <a href="https://github.com/DewanshTrip" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://www.linkedin.com/in/dewansh-tripathi" target="_blank" rel="noopener">LinkedIn</a>
+      <a href="#">Top ↑</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+/* ---------------------------------------------------------------------------
+   DEMO DATA
+   ---------------------------------------------------------------------------
+   These arrays are representative sample numbers so the page renders standalone
+   on GitHub Pages. To use your real scrape, query Postgres and drop the result
+   in as `data.json`, e.g.:
+
+     COPY (
+       SELECT year, season_type, player, pts, ast
+       FROM player_leaders
+       WHERE season_type = 'Regular Season'
+     ) TO STDOUT WITH CSV HEADER;
+
+   ...convert to JSON, fetch('data.json') here, and feed the same chart calls.
+--------------------------------------------------------------------------- */
+const seasons = ['10-11','11-12','12-13','13-14','14-15','15-16','16-17','17-18','18-19','19-20'];
+
+// scoring leader PPG by season (sample)
+const leaderPPG = [30.1, 28.7, 28.7, 32.0, 28.2, 30.1, 31.6, 30.4, 36.1, 34.3];
+const leaderName = ['Durant','Bryant','Anthony','Durant','Westbrook','Curry','Westbrook','Harden','Harden','Harden'];
+
+// avg PPG of top 10 scorers (sample)
+const top10Avg = [25.6, 24.9, 25.2, 25.8, 25.1, 26.0, 26.7, 27.3, 28.4, 28.9];
+
+// top assists-per-game leader (sample)
+const astLeader = [11.2, 9.1, 11.1, 11.7, 10.2, 11.7, 11.2, 10.4, 10.7, 10.6];
+
+// 2019-20 top-10 individual PPG spread (sample)
+const spread2020 = [34.3, 30.0, 29.6, 27.1, 27.0, 26.9, 26.6, 25.8, 25.7, 25.3];
+const spreadNames = ['Harden','Beal','Doncic','LeBron','Lillard','Antetokounmpo','Mitchell','Booker','Towns','Young'];
+
+const FONT = "'JetBrains Mono', monospace";
+const layout = (extra = {}) => Object.assign({
+  paper_bgcolor: 'rgba(0,0,0,0)',
+  plot_bgcolor: 'rgba(0,0,0,0)',
+  font: { color: '#8b94a7', family: FONT, size: 11 },
+  margin: { l: 44, r: 16, t: 10, b: 40 },
+  xaxis: { type: 'category', gridcolor: '#1b2230', zeroline: false, tickfont: { size: 10 } },
+  yaxis: { gridcolor: '#1b2230', zeroline: false, tickfont: { size: 10 } },
+  showlegend: false,
+}, extra);
+const config = { displayModeBar: false, responsive: true };
+const TEAL = '#4ec9b0', AMBER = '#e2b341';
+
+Plotly.newPlot('chart-leader', [{
+  x: seasons, y: leaderPPG, type: 'scatter', mode: 'lines+markers',
+  line: { color: TEAL, width: 2.5, shape: 'spline' },
+  marker: { color: TEAL, size: 6 },
+  text: leaderName, hovertemplate: '%{text}<br>%{y} PPG · %{x}<extra></extra>',
+}], layout(), config);
+
+Plotly.newPlot('chart-top10', [{
+  x: seasons, y: top10Avg, type: 'scatter', mode: 'lines',
+  fill: 'tozeroy', fillcolor: 'rgba(78,201,176,0.12)',
+  line: { color: TEAL, width: 2.5, shape: 'spline' },
+  hovertemplate: '%{y} avg PPG · %{x}<extra></extra>',
+}], layout({ yaxis: { gridcolor: '#1b2230', zeroline: false, range: [22, 31], tickfont: { size: 10 } } }), config);
+
+Plotly.newPlot('chart-ast', [{
+  x: seasons, y: astLeader, type: 'scatter', mode: 'lines+markers',
+  line: { color: AMBER, width: 2.5, shape: 'spline' },
+  marker: { color: AMBER, size: 6 },
+  hovertemplate: '%{y} APG · %{x}<extra></extra>',
+}], layout(), config);
+
+Plotly.newPlot('chart-spread', [{
+  x: spread2020.slice().reverse(), y: spreadNames.slice().reverse(),
+  type: 'bar', orientation: 'h',
+  marker: { color: spread2020.slice().reverse().map((_, i) => i === spread2020.length - 1 ? TEAL : '#2d6f63') },
+  hovertemplate: '%{y}: %{x} PPG<extra></extra>',
+}], layout({ margin: { l: 96, r: 16, t: 10, b: 40 } }), config);
+
+/* scroll reveal — progressive enhancement only. Elements are visible by
+   default; JS adds `armed` (hides them) then the observer reveals them. If JS
+   or the observer is unavailable, content just shows normally. */
+if ('IntersectionObserver' in window &&
+    !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  const io = new IntersectionObserver((entries) => {
+    entries.forEach(e => { if (e.isIntersecting) e.target.classList.add('in'); });
+  }, { threshold: 0.08 });
+  document.querySelectorAll('.block, .pipeline-section').forEach(el => {
+    el.classList.add('reveal', 'armed');
+    io.observe(el);
+  });
+  // Safety net: if anything is still armed after a few seconds (odd browser,
+  // observer quirk), reveal it so content is never stuck hidden.
+  setTimeout(() => {
+    document.querySelectorAll('.reveal.armed:not(.in)').forEach(el => el.classList.add('in'));
+  }, 4000);
+}
+</script>
+</body>
+</html>

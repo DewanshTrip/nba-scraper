@@ -1,0 +1,119 @@
+# Runs `terraform plan` on pull requests and posts the result as a comment, so
+# a reviewer can see exactly what would change in AWS before approving --
+# without anyone having to run plan on their own machine.
+#
+# Unlike terraform-check.yml (which is purely offline), this one needs to read
+# real AWS state to compute an honest diff, so it assumes the read-only plan
+# role via OIDC. It can look at everything and change nothing.
+#
+# Requires one repo variable:
+#   AWS_PLAN_ROLE_ARN   the github_plan_role_arn output from terraform
+# (AWS_REGION is shared with the deploy workflow.)
+
+name: Terraform Plan
+
+on:
+  pull_request:
+    paths:
+      - "terraform/**"
+      - ".github/workflows/terraform-plan.yml"
+
+# id-token for OIDC, contents to check out, and pull-requests: write so the
+# job can post and update its plan comment.
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.5"
+          # Don't wrap the CLI in the helper that pollutes stdout -- we want
+          # the raw plan text to put in the PR comment.
+          terraform_wrapper: false
+
+      # The backend bucket name has the account ID in it and can't be
+      # hardcoded, so build a backend config on the fly from the same account
+      # ID and region the workflow already has. This mirrors backend.hcl.
+      - name: Init
+        working-directory: terraform
+        run: |
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+          terraform init \
+            -backend-config="bucket=nba-scraper-tfstate-$ACCOUNT" \
+            -backend-config="region=${{ vars.AWS_REGION }}" \
+            -backend-config="dynamodb_table=nba-scraper-tflock"
+
+      # -no-color keeps the comment readable, and we capture the output to a
+      # file. continue-on-error so a plan that exits non-zero still gets its
+      # output posted instead of the job just dying silently.
+      - name: Plan
+        id: plan
+        working-directory: terraform
+        continue-on-error: true
+        run: |
+          terraform plan -no-color -input=false 2>&1 | tee plan.txt
+          echo "exitcode=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Post plan as a PR comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let plan = fs.readFileSync('terraform/plan.txt', 'utf8');
+
+            // GitHub caps comments at 65,536 chars. A big plan can blow past
+            // that, so trim from the front (the summary at the end is the
+            // part worth keeping) and say we did.
+            const limit = 60000;
+            if (plan.length > limit) {
+              plan = '...(truncated)...\n' + plan.slice(plan.length - limit);
+            }
+
+            const marker = '<!-- terraform-plan -->';
+            const body = `${marker}\n## Terraform Plan\n\`\`\`\n${plan}\n\`\`\``;
+
+            // Find an existing plan comment and edit it, so pushing new commits
+            // updates one comment in place instead of piling up new ones.
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find(c => c.body.includes(marker));
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+      # If the plan itself errored, fail the job now -- after the comment is
+      # posted -- so the PR check goes red and the reason is visible.
+      - name: Surface plan failures
+        if: steps.plan.outputs.exitcode != '0'
+        run: exit 1
